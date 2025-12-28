@@ -2,16 +2,13 @@ import asyncio
 import json
 import queue
 import ssl
-import threading
 import time
 
-import cv2
 import torch
 from aiohttp import web
 from aiortc import (
     MediaStreamTrack,
     RTCConfiguration,
-    RTCDataChannel,
     RTCIceCandidate,
     RTCIceServer,
     RTCPeerConnection,
@@ -47,9 +44,10 @@ pcs = {}
 shutdown_tasks = []  # Tasks for graceful shutdown
 
 
-def get_model_from_pool(pool_type='detection'):
-    """Get a model instance from the pool (thread-safe)"""
-    pool = detection_model_pool if pool_type == 'detection' else classification_model_pool
+def get_model_from_pool(pool_type="detection"):
+    pool = (
+        detection_model_pool if pool_type == "detection" else classification_model_pool
+    )
     try:
         return pool.get_nowait()
     except queue.Empty:
@@ -57,28 +55,20 @@ def get_model_from_pool(pool_type='detection'):
         return pool.get()  # Wait for available model
 
 
-def return_model_to_pool(model, pool_type='detection'):
-    """Return a model instance to the pool"""
-    pool = detection_model_pool if pool_type == 'detection' else classification_model_pool
+def return_model_to_pool(model, pool_type="detection"):
+    pool = (
+        detection_model_pool if pool_type == "detection" else classification_model_pool
+    )
     if model is not None:
         pool.put(model)
 
 
 def decide_classification_needed(detection):
-    """
-    Decide if second-stage classification is needed based on first-stage detection
-
-    Args:
-        detection: Detection result dict with 'class_id', 'confidence', etc.
-
-    Returns:
-        bool: True if classification is needed
-    """
     if not ENABLE_CLASSIFICATION:
         return False
 
-    class_id = detection['class_id']
-    confidence = detection['confidence']
+    class_id = detection["class_id"]
+    confidence = detection["confidence"]
 
     # Example logic: classify if detected class is 193 (flag) with high confidence
     if class_id == 193 and confidence > 0.5:
@@ -92,24 +82,14 @@ def decide_classification_needed(detection):
 
 
 def classify_object(img, bbox):
-    """
-    Perform second-stage classification on cropped object
-
-    Args:
-        img: Full image numpy array
-        bbox: Bounding box dict with 'x', 'y', 'width', 'height' (center format)
-
-    Returns:
-        dict: Classification result or None
-    """
     try:
         # Convert center format to corner format and crop
-        x_center, y_center = bbox['x'], bbox['y']
-        w, h = bbox['width'], bbox['height']
-        x1 = max(0, int(x_center - w/2))
-        y1 = max(0, int(y_center - h/2))
-        x2 = min(img.shape[1], int(x_center + w/2))
-        y2 = min(img.shape[0], int(y_center + h/2))
+        x_center, y_center = bbox["x"], bbox["y"]
+        w, h = bbox["width"], bbox["height"]
+        x1 = max(0, int(x_center - w / 2))
+        y1 = max(0, int(y_center - h / 2))
+        x2 = min(img.shape[1], int(x_center + w / 2))
+        y2 = min(img.shape[0], int(y_center + h / 2))
 
         cropped = img[y1:y2, x1:x2]
 
@@ -117,7 +97,7 @@ def classify_object(img, bbox):
             return None
 
         # Get classification model from pool
-        model = get_model_from_pool('classification')
+        model = get_model_from_pool("classification")
 
         try:
             # Run classification
@@ -127,36 +107,48 @@ def classify_object(img, bbox):
                 result = results[0]
 
                 # Handle classification model output (probs for classifier)
-                if hasattr(result, 'probs') and result.probs is not None:
+                if hasattr(result, "probs") and result.probs is not None:
                     top1_idx = result.probs.top1
                     top1_conf = float(result.probs.top1conf)
 
-                    class_name = classification_class_names.get(top1_idx, f"class_{top1_idx}") if classification_class_names else f"class_{top1_idx}"
+                    class_name = (
+                        classification_class_names.get(top1_idx, f"class_{top1_idx}")
+                        if classification_class_names
+                        else f"class_{top1_idx}"
+                    )
 
                     return {
-                        'class_id': int(top1_idx),
-                        'class_name': class_name,
-                        'confidence': top1_conf
+                        "class_id": int(top1_idx),
+                        "class_name": class_name,
+                        "confidence": top1_conf,
                     }
                 # Handle detection model output (boxes for detector)
-                elif hasattr(result, 'boxes') and result.boxes is not None and len(result.boxes) > 0:
+                elif (
+                    hasattr(result, "boxes")
+                    and result.boxes is not None
+                    and len(result.boxes) > 0
+                ):
                     boxes = result.boxes
                     best_idx = torch.argmax(boxes.conf)
 
                     cls = int(boxes.cls[best_idx].cpu().numpy())
                     conf = float(boxes.conf[best_idx].cpu().numpy())
-                    class_name = classification_class_names.get(cls, f"class_{cls}") if classification_class_names else f"class_{cls}"
+                    class_name = (
+                        classification_class_names.get(cls, f"class_{cls}")
+                        if classification_class_names
+                        else f"class_{cls}"
+                    )
 
                     return {
-                        'class_id': cls,
-                        'class_name': class_name,
-                        'confidence': conf
+                        "class_id": cls,
+                        "class_name": class_name,
+                        "confidence": conf,
                     }
 
             return None
 
         finally:
-            return_model_to_pool(model, 'classification')
+            return_model_to_pool(model, "classification")
 
     except Exception as e:
         logger.error(f"Error in classification: {e}")
@@ -215,7 +207,7 @@ class VideoTransformTrack(MediaStreamTrack):
                 return frame
 
             # Stage 1: Detection - Borrow model from pool for inference
-            detection_model = get_model_from_pool('detection')
+            detection_model = get_model_from_pool("detection")
 
             try:
                 # Run inference
@@ -238,7 +230,9 @@ class VideoTransformTrack(MediaStreamTrack):
                         class_id = int(box.cls[0])
 
                         # Apply confidence threshold
-                        if confidence > 0.25:  # Lower threshold for more responsive detection
+                        if (
+                            confidence > 0.25
+                        ):  # Lower threshold for more responsive detection
                             detection = {
                                 "x": int(x),
                                 "y": int(y),
@@ -246,23 +240,40 @@ class VideoTransformTrack(MediaStreamTrack):
                                 "height": int(height),
                                 "confidence": float(confidence),
                                 "class_id": class_id,
-                                "class_name": detection_class_names.get(class_id, f"class_{class_id}") if detection_class_names else f"class_{class_id}",
-                                "execution_time": inference_time 
+                                "class_name": (
+                                    detection_class_names.get(
+                                        class_id, f"class_{class_id}"
+                                    )
+                                    if detection_class_names
+                                    else f"class_{class_id}"
+                                ),
+                                "execution_time": inference_time,
                             }
 
                             # Stage 2: Classification (if needed)
                             if decide_classification_needed(detection):
-                                logger.debug(f"Running classification for class {class_id}")
+                                logger.debug(
+                                    f"Running classification for class {class_id}"
+                                )
                                 start_inference_2 = time.time()
                                 classification_result = classify_object(img, detection)
                                 inference_time_2 = time.time() - start_inference_2
-                                logger.debug(f"Second layer model inference time: {inference_time_2}")
-                                logger.debug(f"Total model inference time: {inference_time + inference_time_2}")
+                                logger.debug(
+                                    f"Second layer model inference time: {inference_time_2}"
+                                )
+                                logger.debug(
+                                    f"Total model inference time: {inference_time + inference_time_2}"
+                                )
 
                                 if classification_result:
-                                    detection['classification'] = classification_result
-                                    detection['execution_time'] = detection['execution_time'] + inference_time_2
-                                    logger.debug(f"Classification: {classification_result['class_name']} ({classification_result['confidence']:.2f})")
+                                    detection["classification"] = classification_result
+                                    detection["execution_time"] = (
+                                        detection["execution_time"] + inference_time_2
+                                    )
+                                    logger.debug(
+                                        f"Classification: {classification_result['class_name']} "
+                                        f"({classification_result['confidence']:.2f})"
+                                    )
 
                             detections.append(detection)
 
@@ -271,15 +282,19 @@ class VideoTransformTrack(MediaStreamTrack):
                     try:
                         self.data_channel.send(json.dumps(detections))
                         if detections:
-                            classified_count = sum(1 for d in detections if 'classification' in d)
-                            logger.debug(f"Sent {len(detections)} detections ({classified_count} with classification)")
+                            classified_count = sum(
+                                1 for d in detections if "classification" in d
+                            )
+                            logger.debug(
+                                f"Sent {len(detections)} detections ({classified_count} with classification)"
+                            )
                         self.processed_count += 1
                     except Exception as e:
                         logger.error(f"Failed to send detections: {e}")
 
             finally:
                 # Always return model to pool
-                return_model_to_pool(detection_model, 'detection')
+                return_model_to_pool(detection_model, "detection")
 
             # Periodic logging with average inference time
             current_time = time.time()
@@ -287,7 +302,9 @@ class VideoTransformTrack(MediaStreamTrack):
                 time_elapsed = current_time - self.last_log_time
                 processing_fps = self.processed_count / time_elapsed
                 total_fps = self.frame_count / time_elapsed
-                logger.info(f"FPS - Total: {total_fps:.1f}, Processing: {processing_fps:.1f}, Target: {self.target_fps}")
+                logger.info(
+                    f"FPS - Total: {total_fps:.1f}, Processing: {processing_fps:.1f}, Target: {self.target_fps}"
+                )
                 self.last_log_time = current_time
                 self.frame_count = 0
                 self.processed_count = 0
@@ -318,7 +335,9 @@ async def offer(request):
     def on_message(message):
         # Handle binary messages (like JPEG images) without logging full content
         if isinstance(message, bytes):
-            logger.debug(f"Received binary message from Unity, size: {len(message)} bytes")
+            logger.debug(
+                f"Received binary message from Unity, size: {len(message)} bytes"
+            )
         else:
             logger.info(f"Received message from Unity: {message}")
 
@@ -331,7 +350,9 @@ async def offer(request):
         if track.kind == "video":
             logger.info("WebRTC video stream received!")
             # Optimized configuration based on actual Unity FPS (6-8 FPS)
-            local_video = VideoTransformTrack(track, data_channel, target_fps=8, frame_skip=0)
+            local_video = VideoTransformTrack(
+                track, data_channel, target_fps=8, frame_skip=0
+            )
             pc.addTrack(local_video)
 
             async def process_video():
@@ -430,7 +451,7 @@ if __name__ == "__main__":
         model = YOLO(MODEL).to(device)
 
         # Set thread-safe configuration
-        model.overrides['verbose'] = False  # Reduce logging to avoid thread conflicts
+        model.overrides["verbose"] = False  # Reduce logging to avoid thread conflicts
 
         detection_model_pool.put(model)
 
@@ -441,18 +462,24 @@ if __name__ == "__main__":
             for class_id, name in detection_class_names.items():
                 logger.info(f"  {class_id}: {name}")
 
-    logger.info(f"All {MAX_MODEL_INSTANCES} detection model instances loaded successfully")
+    logger.info(
+        f"All {MAX_MODEL_INSTANCES} detection model instances loaded successfully"
+    )
 
     # Initialize classification model pool (if enabled)
     if ENABLE_CLASSIFICATION:
-        logger.info(f"Loading {MAX_MODEL_INSTANCES} classification model instances into pool...")
+        logger.info(
+            f"Loading {MAX_MODEL_INSTANCES} classification model instances into pool..."
+        )
 
         for i in range(MAX_MODEL_INSTANCES):
-            logger.info(f"Loading classification model instance {i+1}/{MAX_MODEL_INSTANCES}...")
+            logger.info(
+                f"Loading classification model instance {i+1}/{MAX_MODEL_INSTANCES}..."
+            )
             model = YOLO(CLASSIFICATION_MODEL).to(device)
 
             # Set thread-safe configuration
-            model.overrides['verbose'] = False
+            model.overrides["verbose"] = False
 
             classification_model_pool.put(model)
 
@@ -463,7 +490,9 @@ if __name__ == "__main__":
                 for class_id, name in classification_class_names.items():
                     logger.info(f"  {class_id}: {name}")
 
-        logger.info(f"All {MAX_MODEL_INSTANCES} classification model instances loaded successfully")
+        logger.info(
+            f"All {MAX_MODEL_INSTANCES} classification model instances loaded successfully"
+        )
     else:
         logger.info("Classification is disabled")
 
@@ -496,4 +525,3 @@ if __name__ == "__main__":
     ssl_context.load_cert_chain("cert.pem", "key.pem")
 
     web.run_app(app, port=8080, ssl_context=ssl_context)
-
