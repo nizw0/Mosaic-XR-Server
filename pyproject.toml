@@ -1,0 +1,15 @@
+[project]
+name = "webrtc"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "adbutils>=2.8.2",
+    "aiohttp>=3.11.13",
+    "aiortc>=1.10.1",
+    "dotenv>=0.9.9",
+    "opencv-python>=4.11.0.86",
+    "ruff>=0.11.0",
+    "ultralytics>=8.3.91",
+]
